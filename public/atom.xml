@@ -3,11 +3,28 @@
   <title>Shivaraj&apos;s Blog</title>
   <link href="https://blog.shivaraj110.com"/>
   <link href="https://blog.shivaraj110.com/atom.xml" rel="self"/>
-  <updated>2026-02-04T17:18:45.486Z</updated>
+  <updated>2026-12-14T08:04:16.173Z</updated>
   <id>https://blog.shivaraj110.com/</id>
   <author>
     <name>Shivaraj</name>
   </author>
+  <entry>
+    <title>I Re-architected an AI Content Generation Pipeline with BullMQ, Redis, and WebSockets</title>
+    <link href="https://blog.shivaraj110.com/post/rearchitecting-ai-content-pipeline-bullmq-redis-websockets"/>
+    <id>https://blog.shivaraj110.com/post/rearchitecting-ai-content-pipeline-bullmq-redis-websockets</id>
+    <updated>2026-12-14T00:00:00.000Z</updated>
+    <summary>Taking a request-driven AI workflow and turning it into a background job processing system.
+
+There&apos;s a point where an application starts doing things it wasn&apos;t originally designed to do.
+
+It usually doesn&apos;t happen overnight. A feature works, gets shipped, and gradually becomes more demanding. More p...</summary>
+    <category term="Backend"/>
+    <category term="System Design"/>
+    <category term="BullMQ"/>
+    <category term="Redis"/>
+    <category term="WebSockets"/>
+    <category term="Next.js"/>
+  </entry>
   <entry>
     <title>MeNami: Building a Read-Only Web3 Wallet with the Navigator&apos;s Eye</title>
     <link href="https://blog.shivaraj110.com/post/menami-web3-wallet"/>

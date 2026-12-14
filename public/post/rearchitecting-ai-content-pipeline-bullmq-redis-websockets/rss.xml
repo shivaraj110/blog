@@ -1,0 +1,284 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>I Re-architected an AI Content Generation Pipeline with BullMQ, Redis, and WebSockets - Shivaraj&apos;s Blog</title>
+    <link>https://blog.shivaraj110.com</link>
+    <description>Taking a request-driven AI workflow and turning it into a background job processing system.
+
+There&apos;s a point where an application starts doing things it wasn&apos;t originally designed to do.
+
+It usually doesn&apos;t happen overnight. A feature works, gets shipped, and gradually becomes more demanding. Mor...</description>
+    <language>en-us</language>
+    <lastBuildDate>Mon, 14 Dec 2026 08:04:16 GMT</lastBuildDate>
+    <atom:link href="https://blog.shivaraj110.com/rss.xml" rel="self" type="application/rss+xml"/>
+    <managingEditor> (Shivaraj)</managingEditor>
+    <item>
+      <title>I Re-architected an AI Content Generation Pipeline with BullMQ, Redis, and WebSockets</title>
+      <link>https://blog.shivaraj110.com/post/rearchitecting-ai-content-pipeline-bullmq-redis-websockets</link>
+      <guid isPermaLink="true">https://blog.shivaraj110.com/post/rearchitecting-ai-content-pipeline-bullmq-redis-websockets</guid>
+      <description>Taking a request-driven AI workflow and turning it into a background job processing system.
+
+There&apos;s a point where an application starts doing things it wasn&apos;t originally designed to do.
+
+It usually doesn&apos;t happen overnight. A feature works, gets shipped, and gradually becomes more demanding. More p...</description>
+      <content:encoded><![CDATA[
+*Taking a request-driven AI workflow and turning it into a background job processing system.*
+
+There's a point where an application starts doing things it wasn't originally designed to do.
+
+It usually doesn't happen overnight. A feature works, gets shipped, and gradually becomes more demanding. More processing, more API calls, longer execution times, and suddenly something that used to be a straightforward request-response operation starts behaving like an entirely different kind of system.
+
+I ran into this while working at **Ghost.blog (EMP0)**, an AI-powered content marketing and SEO platform for WordPress.
+
+I was working on its AI content-generation pipeline, and the existing architecture was starting to struggle with the workload it was expected to handle.
+
+What followed was a redesign involving BullMQ, Redis, dedicated workers, and WebSockets.
+
+Here's how I approached it.
+
+## The problem with doing everything through the application
+
+The content-generation pipeline involved multiple stages, including long-running LLM operations.
+
+Initially, the generation process was handled through the Next.js application. This meant that work with potentially long execution times was tied too closely to the application's request lifecycle.
+
+That became problematic in production.
+
+We were running into execution-time constraints and failures during generation. The deployment environment's request and function limitations weren't particularly friendly to workloads that could take a while to complete.
+
+There was another issue with how the frontend tracked progress.
+
+The application relied on frequent polling to retrieve the generation status. A Next.js server action was repeatedly called to check whether the pipeline had progressed.
+
+In some cases, this meant more than 10 requests per second.
+
+Think about that for a moment.
+
+The frontend wasn't necessarily asking for anything new. It was repeatedly asking the backend whether something had happened yet.
+
+That wasn't a particularly efficient way to communicate the progress of a long-running background operation.
+
+I felt the problem wasn't just about making the existing implementation faster. The architecture itself needed to change.
+
+## Moving the workload out of the request lifecycle
+
+The first major decision was to separate the generation pipeline from the Next.js application.
+
+Instead of having the application execute the entire workflow, I introduced a dedicated background worker architecture using **BullMQ and Redis**.
+
+The responsibilities became much clearer:
+
+- Next.js handled the application and frontend interactions.
+- BullMQ managed the background jobs.
+- Dedicated workers executed the generation pipeline.
+- Redis handled operational job state, progress tracking, caching, and Pub/Sub communication.
+- PostgreSQL persisted the final generated results.
+
+This changed the way generation was initiated and executed.
+
+The application could initiate a job without needing to keep the entire generation process tied to a request. A worker would pick up that job and handle the actual processing.
+
+It sounds like a straightforward change, but separating execution from initiation opens up a lot of possibilities.
+
+You can manage concurrency, track individual jobs, handle failures, and communicate progress without making the frontend responsible for constantly checking whether the backend is still alive.
+
+## Giving every job an identity
+
+One thing I wanted was proper visibility into individual generation jobs.
+
+Each job had a unique identifier, allowing its execution and progress to be tracked independently.
+
+This mattered because multiple generation jobs could exist simultaneously. Tracking progress globally wouldn't tell us much about what was happening with a particular job.
+
+Instead, progress was associated with the individual job ID.
+
+For example, a job could move through several stages, with each stage updating its corresponding state.
+
+This also made debugging considerably more meaningful. Rather than looking at an ambiguous pipeline status, we could follow a specific job through its lifecycle.
+
+The job ID became the common reference point for tracking execution, progress, and recovery.
+
+## The part I didn't want to overlook: stage-level recovery
+
+Here's where things get more interesting.
+
+The pipeline wasn't a single operation. It consisted of multiple sequential stages.
+
+Imagine a workflow with six stages.
+
+If the first five stages complete successfully but the sixth fails, restarting the entire pipeline would be wasteful.
+
+Especially when some of those stages involve LLM calls.
+
+I wanted the worker to have enough information to understand where a job had stopped and continue from there.
+
+So I implemented stage-level progress tracking using Redis-backed job state.
+
+Each job maintained its own progress information, including the stage being processed and its status.
+
+Stages recorded whether they had completed or failed.
+
+When a worker needed to resume a job, it could inspect that state, skip stages already marked as completed, and continue from the failed stage.
+
+The important distinction here is that I wasn't just caching the final generated article.
+
+I was tracking the execution progress of the pipeline itself.
+
+That gave the worker a way to recover without blindly repeating every operation.
+
+It also made the system easier to reason about. Each stage had a known position in the workflow and a recorded execution status.
+
+Of course, stage-level checkpoints don't magically make every operation exactly-once.
+
+There's still an interesting failure scenario: an external LLM request might succeed, but the worker could crash before recording that the stage completed. On recovery, the system might execute that operation again.
+
+That's an important distinction between knowing where a workflow stopped and knowing whether an external side effect actually happened.
+
+It's one of the things I'd pay particular attention to when taking this architecture further: idempotency, durable state transitions, and handling ambiguous outcomes.
+
+But having stage-level checkpoints was already a significant improvement over restarting the entire workflow.
+
+## Replacing polling with WebSockets
+
+The next problem was communicating progress to the frontend.
+
+I didn't want to replace the original polling implementation with another variation of the same thing.
+
+The worker was processing jobs independently of the Next.js application, so the frontend needed a way to receive updates without repeatedly asking for them.
+
+I introduced WebSockets for real-time progress communication.
+
+However, there was another architectural detail to consider.
+
+The worker and the WebSocket connection weren't necessarily running in the same process.
+
+A worker needed to publish progress, and the WebSocket infrastructure needed to receive that progress and forward it to the appropriate connected client.
+
+This is where Redis Pub/Sub came in.
+
+The worker could publish job progress through Redis, while the WebSocket infrastructure subscribed to those updates and forwarded them to connected clients.
+
+The communication flow became:
+
+1. A worker processes a stage.
+2. The job's progress is updated.
+3. The worker publishes a progress event through Redis Pub/Sub.
+4. The WebSocket layer receives the event.
+5. The connected frontend receives the update.
+
+This separated the responsibility of executing a job from the responsibility of communicating its progress.
+
+It also meant the frontend no longer needed to repeatedly invoke a server action just to check whether the generation process had moved forward.
+
+One thing worth noting is that Redis Pub/Sub is not a durable event log. If a subscriber is disconnected when an event is published, that event isn't automatically replayed later.
+
+That's a trade-off worth understanding when designing real-time systems. Live notifications and durable job state solve different problems.
+
+The job's recorded state remains important even when a client misses a notification.
+
+## Redis and PostgreSQL had different responsibilities
+
+Using Redis and PostgreSQL together also meant being deliberate about what belonged where.
+
+Redis handled operational information associated with job execution:
+
+- Job progress.
+- Stage-level status.
+- Intermediate cached state.
+- Pub/Sub communication.
+
+PostgreSQL remained responsible for persistent application data and the final generated results.
+
+I didn't want to treat Redis as a replacement for the database.
+
+There's a meaningful difference between temporary operational state that helps a worker execute a job and persistent application data that needs to survive beyond the execution lifecycle.
+
+Keeping those responsibilities separate made the architecture easier to reason about.
+
+It also introduced consistency considerations. Whenever multiple systems participate in the same workflow, you need to think about what happens if one operation succeeds and another doesn't.
+
+That's particularly relevant when a worker writes progress to Redis and persists the final result to PostgreSQL.
+
+## What changed architecturally?
+
+The biggest change wasn't the introduction of any individual technology.
+
+It was the separation of responsibilities.
+
+The original implementation tied generation execution and progress retrieval closely to the application request lifecycle.
+
+The redesigned architecture treated generation as an independent background workflow.
+
+Here's the simplified picture:
+
+```text
+Next.js Application
+        │
+        │  create generation job
+        ▼
+BullMQ + Redis Queue
+        │
+        ▼
+Dedicated Worker ───────► Sequential Generation Pipeline
+        │                          │
+        │                          ▼
+        │                 Stage-level Job State (Redis)
+        │
+        ├───────► PostgreSQL (final results)
+        │
+        └───────► Redis Pub/Sub
+                        │
+                        ▼
+                  WebSocket Layer
+                        │
+                        ▼
+              Frontend Progress Updates
+```
+
+The application initiated work. Workers executed it. Redis helped coordinate state and communication. PostgreSQL persisted the results.
+
+Each component had a much more focused responsibility.
+
+And perhaps more importantly, the system now had a way to reason about individual jobs and recover their execution progress.
+
+## What I took away from this
+
+Working on this pipeline reinforced something I think is easy to underestimate when building applications:
+
+**A background job isn't just an API request that takes longer.**
+
+Once you start dealing with long-running workflows, multiple execution stages, external services, and failures, you're dealing with an entirely different set of engineering problems.
+
+You have to think about:
+
+- What happens when a worker crashes?
+- How do you know which stages have completed?
+- What happens when an operation succeeds but its completion isn't recorded?
+- How do multiple processes communicate?
+- What happens when a client disconnects?
+- Which state needs to be persistent, and which state is operational?
+
+These aren't theoretical questions when your application depends on external services and long-running AI operations.
+
+You eventually have to deal with them.
+
+I'm particularly glad I got to work on this because it pushed me beyond simply implementing API endpoints and integrating services. I had to think about the lifecycle of a job, how different components communicate, and what happens when parts of the system fail.
+
+There's still room to improve the architecture, especially around stronger idempotency guarantees and more durable execution-state management.
+
+But the experience taught me a lot about designing systems that do more than work when everything goes right.
+
+And honestly, that's the interesting part of backend engineering.
+
+**Getting something to work is one thing. Designing it to keep working when things go wrong is another.**
+]]></content:encoded>
+      <pubDate>Mon, 14 Dec 2026 00:00:00 GMT</pubDate>
+      <category>Backend</category>
+      <category>System Design</category>
+      <category>BullMQ</category>
+      <category>Redis</category>
+      <category>WebSockets</category>
+      <category>Next.js</category>
+    </item>
+  </channel>
+</rss>
